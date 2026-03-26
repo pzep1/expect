@@ -48,31 +48,67 @@ const detectNonInteractive = (yesFlag: boolean): boolean =>
 
 const INSTALL_TIMEOUT_MS = 120_000;
 
+const killChildProcess = (pid: number | undefined): void => {
+  if (pid === undefined) {
+    return;
+  }
+
+  if (process.platform === "win32") {
+    const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      stdio: "ignore",
+    });
+    killer.unref();
+    return;
+  }
+
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      return;
+    }
+  }
+};
+
 const tryRun = (command: string): Promise<boolean> =>
-  Promise.race([
-    new Promise<boolean>((resolve) => {
-      const child = spawn("sh", ["-c", command], {
-        detached: true,
-        stdio: "ignore",
-      });
+  new Promise<boolean>((resolve) => {
+    const child = spawn(command, {
+      detached: true,
+      shell: true,
+      stdio: "ignore",
+    });
 
-      child.unref();
+    child.unref();
 
-      child.on("close", (code) => {
-        resolve(code === 0);
-      });
+    let settled = false;
 
-      child.on("error", () => {
-        resolve(false);
-      });
-    }),
-    new Promise<boolean>((resolve) => {
-      setTimeout(() => {
-        killed = true;
-        resolve(false);
-      }, INSTALL_TIMEOUT_MS);
-    }),
-  ]);
+    const finish = (success: boolean) => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      clearTimeout(timeout);
+      resolve(success);
+    };
+
+    const timeout = setTimeout(() => {
+      killChildProcess(child.pid);
+      finish(false);
+    }, INSTALL_TIMEOUT_MS);
+
+    timeout.unref();
+
+    child.on("close", (code) => {
+      finish(code === 0);
+    });
+
+    child.on("error", () => {
+      finish(false);
+    });
+  });
 
 interface InitOptions {
   yes?: boolean;
